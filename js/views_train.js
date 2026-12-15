@@ -235,13 +235,13 @@ export function renderTrain(v) {
     </div>
     <section class="group modes">
       ${mode('B', 'Repetición espaciada', `${pc.due} para repasar hoy`, 'Lo que estás por olvidar, en el momento justo.', pc.due === 0)}
-      ${mode('N', 'Aprender líneas nuevas', `${pc.fresh} posiciones sin ver`, 'Te muestro la jugada con su idea y después la repetís.', pc.fresh === 0)}
+      ${mode('N', 'Aprender líneas nuevas', (pc.fresh === 1 ? '1 posición sin ver' : `${pc.fresh} posiciones sin ver`), 'Te muestro la jugada con su idea y después la repetís.', pc.fresh === 0)}
       ${mode('A', 'Memorización', 'Líneas completas', 'El rival responde y vos reproducís tu repertorio.')}
       ${mode('C', 'Posiciones salteadas', 'Sin contexto previo', 'Te ubica en el medio de una línea: encontrá la continuación.')}
-      ${mode('D', 'Desviaciones del rival', `${nDev} jugadas fuera de libro`, 'El rival se aparta con algo natural. Respuesta verificada con Stockfish.', nDev === 0)}
+      ${mode('D', 'Desviaciones del rival', (nDev === 1 ? '1 jugada fuera de libro' : `${nDev} jugadas fuera de libro`), 'El rival se aparta con algo natural. Respuesta verificada con Stockfish.', nDev === 0)}
       ${mode('E', 'Comprensión', 'Planes, rupturas y cambios', 'Preguntas sobre la posición, no sobre jugadas.', !S.ideasList.length)}
       ${mode('F', 'Simulación de partida', 'Respuestas según los masters', 'El rival elige como en la práctica: las más jugadas salen más.')}
-      ${mode('G', 'Mis errores', `${pc.errors} errores recientes`, 'Posiciones que fallaste o en las que tardaste de más.')}
+      ${mode('G', 'Mis errores', (pc.errors === 1 ? '1 error reciente' : `${pc.errors} errores recientes`), 'Posiciones que fallaste o en las que tardaste de más.')}
     </section>
     <section class="group">
       <div class="group-head"><h3>Ejercicios y partidas</h3></div>

@@ -52,9 +52,9 @@ export function recommendation() {
   if (!top.length) return { html: `<p>Todavía no hay datos. Empezá con <b>Modo Uber · 10 min</b>: arranca con líneas nuevas de lo más jugado.</p>`, rows };
   const why = (r) => {
     const parts = [];
-    if (r.dueTomorrow) parts.push(`${r.dueTomorrow} posiciones vencen antes de mañana`);
-    if (r.slow) parts.push(`${r.slow} las sabés pero tardás más de ${settings.target} s`);
-    if (r.lapses) parts.push(`${r.lapses} errores acumulados`);
+    if (r.dueTomorrow) parts.push((r.dueTomorrow === 1 ? '1 posición vence antes de mañana' : `${r.dueTomorrow} posiciones vencen antes de mañana`));
+    if (r.slow) parts.push((r.slow === 1 ? `1 la sabés pero tardás más de ${settings.target} s` : `${r.slow} las sabés pero tardás más de ${settings.target} s`));
+    if (r.lapses) parts.push((r.lapses === 1 ? '1 error acumulado' : `${r.lapses} errores acumulados`));
     if (r.cov < 1) parts.push(`viste el ${Math.round(r.cov * 100)}% de las posiciones`);
     return parts.join(' · ');
   };

@@ -1,6 +1,6 @@
 // Service worker: guarda la app completa para usarla sin conexión.
 // Los datos personales NO pasan por acá: viven en IndexedDB y sobreviven a las actualizaciones.
-const VERSION = 'v1.0.1';
+const VERSION = 'v1.0.2';
 const CACHE = 'repertorio-' + VERSION;
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
