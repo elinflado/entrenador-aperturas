@@ -371,3 +371,9 @@ label.check { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5
   body[data-route="sesion"] .prompt-main { font-size: 18px; }
   body[data-route="sesion"] .ses-prompt { padding-top: 6px; }
 }
+
+.tipos { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.tipos .chip b { color: var(--text); margin-right: 2px; }
+.plan { padding: 2px 0 12px; border-bottom: .5px solid var(--line); margin-bottom: 8px; }
+.plan p { margin: 0 0 10px; line-height: 1.45; }
+.tbl.metrics td:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }

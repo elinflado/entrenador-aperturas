@@ -174,7 +174,7 @@ export function renderExplorer(v) {
     // panel
     const note = noteOf(st.color, key);
     const idea = ideaFor(st.color, st.sans, st.rootFen);
-    $('.ideas-btn', v).classList.toggle('has', !!idea);
+    $('.ideas-btn', v).classList.toggle('has', !!(idea && !idea.stale));
     $('.ideas-btn', v).classList.toggle('exact', !!(idea && idea.exact));
     let h = '';
     const chips = [];
@@ -215,7 +215,7 @@ export function renderExplorer(v) {
     } else if (!inRep) {
       h += `<div class="alt-note">Esta posición no está en tu repertorio. Podés seguir moviendo libremente o volver.</div><button class="btn ghost wide" data-a="backrep">Volver a la última posición del repertorio</button>`;
     } else {
-      h += `<div class="alt-note">Fin de la preparación. ${idea ? 'Mirá las Ideas para saber cómo seguir.' : ''}</div>`;
+      h += `<div class="alt-note">Fin de la preparación. ${idea && !idea.stale ? 'Mirá las Ideas para saber cómo seguir.' : ''}</div>`;
     }
     // acciones
     h += `<div class="actions">
@@ -241,7 +241,7 @@ export function renderExplorer(v) {
     const I = r.idea;
     const Q = [['porque', '¿Por qué se juega esto?'], ['plan', '¿Cuál es mi plan?'], ['rival', '¿Cuál es el plan del rival?'], ['amenaza', '¿Qué amenaza hay?'], ['rupturas', '¿Qué rupturas preparo?'], ['cambios', '¿Qué piezas cambio?'], ['piezas', '¿Dónde van mis piezas?'], ['errores', 'Errores naturales'], ['desvio', '¿Y si el rival juega otra cosa?'], ['memorizar', '¿Hasta dónde memorizar?'], ['despues', '¿Cómo sigo cuando termina la teoría?']];
     const where = r.exact ? 'Esta posición' : `Desde ${lineText(st.sans.slice(0, r.at), st.rootFen.split(' ')[1]).split(' ').slice(-1)[0] || 'el inicio'}`;
-    const s = sheet(`<div class="ideas-head"><div class="eyebrow">${esc(where)}</div><h3 class="sheet-title">${esc(figText(I.title))}</h3>${!r.exact ? `<button class="btn ghost sm" data-go-idea="1">Ir a la posición</button>` : ''}</div>
+    const s = sheet(`<div class="ideas-head"><div class="eyebrow">${esc(where)}</div><h3 class="sheet-title">${esc(figText(I.title))}</h3>${r.stale ? `<p class="warn-t small">Ojo: esta ficha es de una posición anterior y desde ahí ${esc(r.why)}. Puede que ya no aplique a esta posición.</p>` : ''}${!r.exact ? `<button class="btn ghost sm" data-go-idea="1">Ir a la posición</button>` : ''}</div>
       <div class="qa">${Q.filter(([k]) => I.f[k]).map(([k, q]) => `<details data-k="${k}"><summary>${q}${I.arrows && I.arrows[k] ? '<i class="has-arrows"></i>' : ''}</summary><p>${esc(figText(I.f[k]))}</p></details>`).join('')}</div>`, { cls: 'ideas-sheet' });
     s.addEventListener('toggle', (e) => {
       const d = e.target; if (!(d instanceof HTMLDetailsElement)) return;

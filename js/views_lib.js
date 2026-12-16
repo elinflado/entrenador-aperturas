@@ -1,10 +1,18 @@
 // Biblioteca (importar PGN y paquete privado, copias de seguridad, gestionar repertorios) y Ajustes.
-import { S, importPGN, importPack, loadAll, build, kvSet } from './store.js';
-import { db } from './db.js';
+import { S, importPGN, importPack, checkPack, loadAll, build, kvSet } from './store.js';
+import { db, checkDump } from './db.js';
 import { $, $$, esc, sheet, closeSheet, confirmSheet, toast, download, saveFile, settings, saveSetting } from './util.js';
 import { go, VERSION } from './main.js';
 
-function readFile(f) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsText(f); }); }
+// Lee un archivo de texto. ChessBase y otros programas de Windows suelen exportar PGN en Windows-1252 (no UTF-8):
+// si el archivo no es UTF-8 válido, se lee como Windows-1252 para no romper tildes y eñes.
+export function decodeText(buf) {
+  let b = new Uint8Array(buf);
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); }
+  catch (e) { return new TextDecoder('windows-1252').decode(b); }
+}
+function readFile(f) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(decodeText(r.result)); r.onerror = () => rej(r.error); r.readAsArrayBuffer(f); }); }
 function busy(msg) {
   let b = document.getElementById('busy');
   if (!msg) { b && b.remove(); return; }
@@ -52,19 +60,27 @@ export function renderLibrary(v) {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
       busy('Leyendo el paquete…');
-      const pack = JSON.parse(await readFile(f));
-      const n = await importPack(pack, (m) => busy(m));
+      let pack;
+      try { pack = JSON.parse(await readFile(f)); } catch (e2) { throw new Error('el archivo no es un paquete válido (¿se descargó completo?)'); }
+      const info = checkPack(pack);
+      const cur = S.kv.pack;
+      busy(null);
+      if (cur && cur.date && info.date && info.date < cur.date && !(await confirmSheet('Paquete más viejo', `Este paquete es del ${info.date} y el que tenés cargado es del ${cur.date}. ¿Lo cargás igual?`, 'Cargar igual'))) return;
+      busy('Leyendo el paquete…');
+      const r = await importPack(pack, (m) => busy(m));
       busy('Armando el repertorio…');
       await loadAll();
-      busy(null); toast(`Paquete importado: ${n} archivos. Tus estadísticas se mantienen.`, 3500);
+      busy(null); toast(`Paquete importado: ${r.n} archivos${r.removed.length ? `, ${r.removed.length} viejos quitados` : ''}. Tus estadísticas y notas se mantienen.`, 4000);
       go('biblioteca');
     } catch (err) { busy(null); toast('No se pudo importar: ' + err.message, 4000); }
   });
   $('#f-restore', v).addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const data = JSON.parse(await readFile(f));
-      if (data.format !== 'entrenador-copia') throw new Error('No es una copia de seguridad de esta app.');
+      let data;
+      try { data = JSON.parse(await readFile(f)); } catch (e2) { throw new Error('el archivo está dañado o incompleto.'); }
+      if (!data || data.format !== 'entrenador-copia') throw new Error('No es una copia de seguridad de esta app.');
+      checkDump(data.db);
       if (!(await confirmSheet('Restaurar copia', `Se reemplazan todos los datos de este teléfono por la copia del ${new Date(data.date).toLocaleString('es-AR')}.`, 'Restaurar', true))) return;
       busy('Restaurando…'); await db.restoreAll(data.db); await loadAll(); busy(null); toast('Copia restaurada'); go('inicio');
     } catch (err) { busy(null); toast('No se pudo restaurar: ' + err.message, 4000); }
@@ -144,7 +160,7 @@ function repMenu(r) {
     if (m === 'rename') {
       closeSheet();
       const s2 = sheet(`<h3 class="sheet-title">Renombrar</h3><label class="field"><input id="rn" value="${esc(r.name)}"></label><div class="sheet-actions"><button class="btn ghost" data-x="no">Cancelar</button><button class="btn primary" data-x="ok">Guardar</button></div>`);
-      s2.addEventListener('click', async (ev) => { const x = ev.target.closest('[data-x]')?.dataset.x; if (!x) return; if (x === 'ok') { r.name = $('#rn', s2).value.trim() || r.name; await db.put('reps', r); await loadAll(); } closeSheet(); go('biblioteca'); });
+      s2.addEventListener('click', async (ev) => { const x = ev.target.closest('[data-x]')?.dataset.x; if (!x) return; if (x === 'ok') { r.name = $('#rn', s2).value.trim() || r.name; r.renamed = true; await db.put('reps', r); await loadAll(); } closeSheet(); go('biblioteca'); });
     } else if (m === 'color') { r.color = r.color === 'w' ? 'b' : 'w'; await db.put('reps', r); await loadAll(); closeSheet(); go('biblioteca'); }
     else if (m === 'export') { closeSheet(); setTimeout(() => saveFile(r.name.replace(/[^\w\- áéíóúñ]/gi, '') + '.pgn', r.pgn, 'application/x-chess-pgn', 'PGN listo'), 350); }
     else if (m === 'errors') { closeSheet(); sheet(`<h3 class="sheet-title">Avisos de lectura</h3><p class="sheet-text">Las jugadas ilegales o nulas cortan esa variante; el resto se importó.</p><div class="mono small">${r.errors.slice(0, 80).map(esc).join('<br>')}</div>`); }
@@ -195,7 +211,7 @@ export async function renderSettings(v) {
     if (t.dataset.a === 'back') { history.length > 1 ? history.back() : go('inicio'); }
     if (t.dataset.a === 'wipe') {
       if (await confirmSheet('Borrar todo', 'Se eliminan repertorios, estadísticas, notas y ajustes de este teléfono. No se puede deshacer: exportá una copia antes si la querés.', 'Borrar todo', true)) {
-        for (const s of ['reps', 'content', 'cards', 'log', 'notes', 'kv']) await db.clear(s);
+        await db.wipe();
         await loadAll(); toast('Datos borrados'); go('inicio');
       }
     }

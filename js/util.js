@@ -99,6 +99,19 @@ export function median(arr) {
 }
 export const pct = (x) => (x == null || isNaN(x) ? '—' : Math.round(x * 100) + '%');
 export const DAY = 86400000;
+// Reloj "activo": no avanza mientras la app está en segundo plano (pantalla bloqueada, otra app).
+// Se usa para medir respuestas y el reloj del Modo Uber.
+let hiddenTotal = 0, hiddenAt = typeof document !== 'undefined' && document.hidden ? Date.now() : null;
+const hideHooks = [];
+export function onHide(fn) { hideHooks.push(fn); return () => { const i = hideHooks.indexOf(fn); if (i >= 0) hideHooks.splice(i, 1); }; }
+if (typeof document !== 'undefined') {
+  const hide = () => { if (hiddenAt == null) { hiddenAt = Date.now(); hideHooks.forEach((f) => { try { f(); } catch (e) {} }); } };
+  const show = () => { if (hiddenAt != null) { hiddenTotal += Date.now() - hiddenAt; hiddenAt = null; } };
+  document.addEventListener('visibilitychange', () => (document.hidden ? hide() : show()));
+  window.addEventListener('pagehide', hide);
+  window.addEventListener('pageshow', () => { if (!document.hidden) show(); });
+}
+export const vnow = () => Date.now() - hiddenTotal - (hiddenAt != null ? Date.now() - hiddenAt : 0);
 export const today0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 export function relDays(t) {
   if (!t) return 'nunca';

@@ -40,6 +40,29 @@ function tx(store, mode, fn) {
   }));
 }
 const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+// Varias tablas en UNA transacción: o se graba todo, o no se graba nada (si algo falla, IndexedDB deshace).
+function atomic(stores, fn) {
+  return openDB().then((db) => new Promise((res, rej) => {
+    const t = db.transaction(stores, 'readwrite');
+    const os = (s) => t.objectStore(s);
+    try { fn(os); } catch (e) { try { t.abort(); } catch (e2) {} rej(e); return; }
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error || new Error('error de escritura'));
+    t.onabort = () => rej(t.error || new Error('escritura cancelada'));
+  }));
+}
+// Revisa que una copia tenga la forma esperada antes de tocar nada.
+export function checkDump(data) {
+  if (!data || typeof data !== 'object') throw new Error('La copia está vacía o dañada.');
+  const known = Object.keys(STORES).filter((s) => s in data);
+  if (!known.length) throw new Error('La copia no tiene datos de esta app.');
+  for (const s of known) {
+    if (s === 'kv') { if (!data.kv || typeof data.kv !== 'object' || Array.isArray(data.kv)) throw new Error('Copia dañada (ajustes).'); continue; }
+    if (!Array.isArray(data[s])) throw new Error(`Copia dañada (${s}).`);
+    if (s !== 'log' && data[s].some((x) => !x || typeof x !== 'object' || x.id == null)) throw new Error(`Copia dañada (${s} sin identificador).`);
+  }
+  return known;
+}
 
 export const db = {
   get: (s, k) => tx(s, 'readonly', (os) => req(os.get(k))),
@@ -60,13 +83,17 @@ export const db = {
     return out;
   },
   async restoreAll(data) {
-    for (const s of Object.keys(STORES)) {
-      if (!(s in data)) continue;
-      await db.clear(s);
-      if (s === 'kv') { for (const [k, v] of Object.entries(data.kv)) await db.put('kv', v, k); }
-      else await db.putMany(s, data[s]);
-    }
+    const stores = checkDump(data);
+    await atomic(stores, (os) => {
+      for (const s of stores) {
+        os(s).clear();
+        if (s === 'kv') { for (const [k, v] of Object.entries(data.kv)) os('kv').put(v, k); }
+        else for (const v of data[s]) os(s).put(v);
+      }
+    });
   },
+  async wipe() { await atomic(Object.keys(STORES), (os) => { for (const s of Object.keys(STORES)) os(s).clear(); }); },
+  atomic,
 };
 export async function persist() {
   try { if (navigator.storage && navigator.storage.persist) return await navigator.storage.persist(); } catch (e) {}

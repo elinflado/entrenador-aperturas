@@ -24,38 +24,74 @@ export const S = {
   ideasList: [],
   pre: { mine: {}, rival: {}, deviations: [] },
   exercises: [],
+  crit: {},                // momentos críticos de las partidas modelo (Stockfish), por Id de partida
   games: [],               // partidas modelo / colecciones: {id, title, info, side, sans, comments, repName}
   kv: {},
 };
 
 // ---------- importación ----------
-export async function importPGN(text, { id, name, color, kind = 'rep', source = 'import' }, onProgress) {
+// Arma el registro de un repertorio en memoria (no graba nada). Si el PGN no sirve, tira error.
+function makeRep(text, { id, name, color, kind = 'rep', source = 'import' }, prev, onProgress) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error(`«${name}» está vacío.`);
   const games = parsePGN(text, { onProgress });
-  if (!games.length) throw new Error('No se encontró ninguna partida en el archivo.');
+  if (!games.length) throw new Error(`No se encontró ninguna partida en «${name}».`);
   const errors = games.flatMap((g, i) => g.errors.map((e) => `Cap. ${i + 1}: ${e}`));
   const trees = games.map((g, i) => ({ title: gameTitle(g.headers, i), headers: pick(g.headers), root: stripTree(g.root), result: g.result }));
-  const prev = id ? await db.get('reps', id) : null;
-  const rec = {
-    id: id || 'r' + Date.now().toString(36), name, color, kind, source, trees, pgn: text,
+  return {
+    id: id || 'r' + Date.now().toString(36), name: prev && prev.renamed ? prev.name : name, renamed: !!(prev && prev.renamed),
+    color, kind, source, trees, pgn: text,
     enabled: prev ? prev.enabled : true, created: prev ? prev.created : Date.now(), updated: Date.now(),
     nGames: games.length, errors,
   };
+}
+export async function importPGN(text, meta, onProgress) {
+  const prev = meta.id ? await db.get('reps', meta.id) : null;
+  const rec = makeRep(text, meta, prev, onProgress);
   await db.put('reps', rec);
   return rec;
 }
-function pick(h) { const o = {}; for (const k of ['Event', 'Site', 'Date', 'White', 'Black', 'WhiteElo', 'BlackElo', 'Result', 'ECO', 'Annotator', 'FEN', 'Side', 'GuessFrom']) if (h[k]) o[k] = h[k]; return o; }
+function pick(h) { const o = {}; for (const k of ['Event', 'Site', 'Date', 'White', 'Black', 'WhiteElo', 'BlackElo', 'Result', 'ECO', 'Annotator', 'FEN', 'Side', 'GuessFrom', 'Id']) if (h[k]) o[k] = h[k]; return o; }
 
-export async function importPack(pack, onStep) {
+// Revisa el paquete entero antes de grabar. Devuelve un resumen para mostrar.
+export function checkPack(pack) {
   if (!pack || pack.format !== 'entrenador-paquete') throw new Error('El archivo no es un paquete de contenido de esta app.');
-  let n = 0;
-  for (const r of pack.reps || []) {
-    onStep && onStep(`Importando ${r.name}…`);
-    await importPGN(r.pgn, { id: r.id, name: r.name, color: r.color, kind: r.kind || 'rep', source: 'paquete' });
-    n++;
+  if (!Array.isArray(pack.reps) || !pack.reps.length) throw new Error('El paquete no trae repertorios.');
+  const ids = new Set();
+  for (const r of pack.reps) {
+    if (!r || !r.id || !r.name || typeof r.pgn !== 'string') throw new Error('El paquete está incompleto (un repertorio sin datos).');
+    if (ids.has(r.id)) throw new Error(`El paquete trae «${r.name}» repetido.`);
+    ids.add(r.id);
+    if ((r.kind || 'rep') === 'rep' && !['w', 'b'].includes(r.color)) throw new Error(`«${r.name}» no dice si es de blancas o negras.`);
   }
-  for (const [k, v] of Object.entries(pack.content || {})) await db.put('content', { id: k, data: v, updated: Date.now() });
-  await db.put('kv', { version: pack.version, date: pack.date, reps: n }, 'pack');
-  return n;
+  if (pack.content != null && (typeof pack.content !== 'object' || Array.isArray(pack.content))) throw new Error('El contenido del paquete está dañado.');
+  return { reps: pack.reps.length, date: pack.date || '', version: pack.version || '' };
+}
+// Importa el paquete en UNA transacción: si algo falla, queda todo como estaba.
+// Los repertorios que trajo un paquete anterior y ya no vienen se quitan (lo importado a mano no se toca).
+// Las tarjetas, el registro y las notas no se tocan nunca.
+export async function importPack(pack, onStep) {
+  checkPack(pack);
+  const prevAll = await db.all('reps');
+  const prevById = new Map(prevAll.map((r) => [r.id, r]));
+  const recs = [];
+  for (const r of pack.reps) {
+    onStep && onStep(`Leyendo ${r.name}…`);
+    await new Promise((res) => setTimeout(res, 0));
+    recs.push(makeRep(r.pgn, { id: r.id, name: r.name, color: r.kind === 'games' ? (r.color || null) : r.color, kind: r.kind || 'rep', source: 'paquete' }, prevById.get(r.id)));
+  }
+  const newIds = new Set(recs.map((r) => r.id));
+  const stale = prevAll.filter((r) => r.source === 'paquete' && !newIds.has(r.id));
+  const clash = prevAll.filter((r) => r.source !== 'paquete' && newIds.has(r.id));
+  if (clash.length) throw new Error(`El paquete pisaría «${clash[0].name}», que importaste a mano. No se cambió nada.`);
+  onStep && onStep('Guardando…');
+  const now = Date.now();
+  await db.atomic(['reps', 'content', 'kv'], (os) => {
+    for (const rec of recs) os('reps').put(rec);
+    for (const r of stale) os('reps').delete(r.id);
+    for (const [k, v] of Object.entries(pack.content || {})) os('content').put({ id: k, data: v, updated: now });
+    os('kv').put({ version: pack.version, date: pack.date, reps: recs.length, loaded: now }, 'pack');
+  });
+  return { n: recs.length, removed: stale.map((r) => r.name) };
 }
 
 // ---------- carga y construcción del grafo ----------
@@ -69,6 +105,7 @@ export async function loadAll() {
   const C = Object.fromEntries(content.map((c) => [c.id, c.data]));
   S.pre = C.precalculo || { mine: {}, rival: {}, deviations: [] };
   S.exercises = C.ejercicios || [];
+  S.crit = (C.criticos && C.criticos.games) || {};
   build();
   buildIdeas(C.ideas || []);
   S.ready = true;
@@ -162,7 +199,7 @@ function addGames(rep) {
       id: rep.id + ':' + i, repId: rep.id, repName: rep.name, title: t.title, info: t.root.comment || '',
       side: h.Side || rep.color || (h.Result === '0-1' ? 'b' : 'w'), rootFen: t.root.fen,
       sans: ml.map((n) => n.san), comments: ml.map((n) => n.comment || ''), pres: ml.map((n) => n.pre || ''),
-      guessFrom: +(h.GuessFrom || 0) || null, result: h.Result || t.result,
+      guessFrom: +(h.GuessFrom || 0) || null, result: h.Result || t.result, srcId: h.Id || null,
     });
   });
 }
@@ -256,7 +293,20 @@ export function ideaFor(color, sans, rootFen = START_FEN) {
     const id = S.ideas.get(color + '|' + posKey(c.fen()));
     if (id) { found = id; at = i + 1; }
   });
-  return found ? { idea: found, at, exact: at === sans.length } : null;
+  if (!found) return null;
+  const exact = at === sans.length;
+  const st = exact ? null : structChange(found.fenAt, c.fen());
+  return { idea: found, at, exact, stale: !!st, why: st };
+}
+// ¿La estructura de peones cambió lo suficiente como para que la ficha anterior ya no aplique?
+// Se considera que no aplica si hubo cambio de peones (capturas) o si se movieron 3 o más peones.
+export function structChange(fenA, fenB) {
+  const pawns = (fen) => { const out = new Set(); fen.split(' ')[0].split('/').forEach((row, r) => { let f = 0; for (const ch of row) { if (/\d/.test(ch)) f += +ch; else { if (ch === 'p' || ch === 'P') out.add(ch + f + r); f++; } } }); return out; };
+  const a = pawns(fenA), b = pawns(fenB);
+  const cnt = (s, ch) => [...s].filter((x) => x[0] === ch).length;
+  if (cnt(a, 'P') !== cnt(b, 'P') || cnt(a, 'p') !== cnt(b, 'p')) return 'hubo cambios de peones';
+  let diff = 0; for (const x of a) if (!b.has(x)) diff++;
+  return diff >= 3 ? 'se movieron varios peones' : null;
 }
 export function allMineCards(color) {
   const out = [];

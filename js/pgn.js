@@ -153,7 +153,8 @@ export function parsePGN(text, { onProgress } = {}) {
       }
     }
   }
-  return games.filter((x) => x.root);
+  // una "partida" sin encabezados ni jugadas legales es texto suelto, no una partida
+  return games.filter((x) => x.root && (Object.keys(x.headers).length || x.root.children.length));
 }
 
 export function gameTitle(h, i) {

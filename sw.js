@@ -1,11 +1,11 @@
 // Service worker: guarda la app completa para usarla sin conexión.
 // Los datos personales NO pasan por acá: viven en IndexedDB y sobreviven a las actualizaciones.
-const VERSION = 'v1.0.2';
+const VERSION = 'v1.1.0';
 const CACHE = 'repertorio-' + VERSION;
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/main.js', 'js/util.js', 'js/pgn.js', 'js/db.js', 'js/srs.js', 'js/board.js', 'js/store.js',
-  'js/views_rep.js', 'js/views_train.js', 'js/views_lib.js', 'js/views_stats.js', 'js/chess.js', 'js/xchess.js',
+  'js/views_rep.js', 'js/views_train.js', 'js/views_lib.js', 'js/views_stats.js', 'js/chess.js', 'js/xchess.js', 'js/metrics.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   ...['w', 'b'].flatMap((c) => ['K', 'Q', 'R', 'B', 'N', 'P'].map((p) => `assets/pieces/${c}${p}.svg`)),
 ];

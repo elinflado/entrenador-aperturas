@@ -1,13 +1,19 @@
 // Entrenamiento: armado de sesiones (Uber y modos A-G, ejercicios, partidas modelo) y el reproductor.
 import { Chess } from './xchess.js';
 import { S, node, allMineCards, cardId, saveCard, logAnswer, kvSet, isValidAlt, engineOf, sortedMoves, freqOf, ideaFor, mastery, chapterCards, pathOf } from './store.js';
-import { $, $$, esc, fig, figText, lineText, settings, sheet, closeSheet, toast, posKey, cpText, fmtSec, median, shuffle, weightedPick, START_FEN, haptic, DAY } from './util.js';
+import { $, $$, esc, fig, figText, lineText, settings, sheet, closeSheet, toast, posKey, cpText, fmtSec, median, shuffle, weightedPick, START_FEN, haptic, DAY, vnow, onHide } from './util.js';
 import { Board } from './board.js';
 import { review, gradeFrom, dueNow, recallNow } from './srs.js';
 import { go } from './main.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const target = () => settings.target * 1000;
+// Objetivos de tiempo por tipo de pregunta: recordar teoría es rápido; decidir en una posición nueva, no.
+const EXTRA = { pos: 3000, dev: 7000 };   // posición sin contexto / desviación del rival: se suma al objetivo de repertorio
+const CRIT_MS = 60000;                     // momento crítico de una partida modelo
+const MCQ_MS = 30000;                      // pregunta de comprensión
+const TIPOS = { memoria: 'Memoria', comprension: 'Comprensión', calculo: 'Cálculo', tiempo: 'Tiempo' };
+const BLOCKS = { 1: 'Repaso', 2: 'Decisiones', 3: 'Partida modelo' };
 
 // ---------- índices de líneas ----------
 let LI = null, LIsrc = null;
@@ -91,7 +97,7 @@ function groupIntoLines(list, budgetSec, mode) {
     const c = 6 + 9 * asked;
     if (budgetSec != null && cost + c > budgetSec && items.length) break;
     cost += c;
-    items.push({ t: 'line', mode, color: x.color, rootFen: best.rootFen, sans: best.sans, askFrom, askTo, chapterId: best.chapterId, lineId: best.id });
+    items.push({ t: 'line', mode, color: x.color, rootFen: best.rootFen, sans: best.sans, askFrom, askTo, chapterId: best.chapterId, lineId: best.id, cost: c });
   }
   return { items, cost };
 }
@@ -112,7 +118,7 @@ function freshLines(scope, maxItems, budgetSec) {
     if (budgetSec != null && cost + c > budgetSec && items.length) break;
     cost += c;
     take.forEach((i) => used.add(cardId(x.color, line.keys[i])));
-    items.push({ t: 'learn', color: x.color, rootFen: line.rootFen, sans: line.sans, from: ply, to, chapterId: line.chapterId, lineId: line.id });
+    items.push({ t: 'learn', color: x.color, rootFen: line.rootFen, sans: line.sans, from: ply, to, chapterId: line.chapterId, lineId: line.id, cost: c });
   }
   return { items, cost };
 }
@@ -132,7 +138,7 @@ function mcqs(scope, n) {
       const others = shuffle(S.ideasList.filter((o) => o !== I && o.color === I.color && o.f[k] && o.tag !== I.tag && o.f[k] !== I.f[k])).slice(0, 3);
       if (others.length < 2) continue;
       const opts = shuffle([{ txt: I.f[k], ok: true }, ...others.map((o) => ({ txt: o.f[k], ok: false, from: o.title }))]);
-      out.push({ t: 'mcq', color: I.color, ideaId: I.id, sans: I.sans, rootFen: I.fen || START_FEN, field: k, q, opts, title: I.title, arrows: (I.arrows && I.arrows[k]) || [] });
+      out.push({ t: 'mcq', color: I.color, ideaId: I.id, sans: I.sans, rootFen: I.fen || START_FEN, field: k, q, opts, title: I.title, tag: I.tag || '', arrows: (I.arrows && I.arrows[k]) || [] });
       break;
     }
     if (out.length >= n) break;
@@ -183,6 +189,7 @@ export function slowCard(c) { return c && c.times && c.times.length >= 2 && medi
 
 // ---------- sesiones ----------
 export function buildUber(min) {
+  if (min >= 30) return buildUber30();
   const budget = min * 60; const now = Date.now();
   const all = cardsInScope(null);
   const due = all.filter((x) => dueNow(S.cards.get(x.id), now)).sort((a, b) => priority(b, now) - priority(a, now));
@@ -206,6 +213,65 @@ export function buildUber(min) {
   items.push(...queues[5]);
   return { title: `Modo Uber · ${min} min`, mode: 'uber', minutes: min, items };
 }
+// Modo Uber 30: 5 min de repaso + 15 min de decisiones con reloj + 10 min de partida modelo relacionada.
+const costOf = (it) => it.cost || { pos: 14, dev: 22, mcq: 25, ex: 150, model: 600, guess: 420 }[it.t] || 20;
+export function buildUber30() {
+  const now = Date.now();
+  const due = cardsInScope(null).filter((x) => dueNow(S.cards.get(x.id), now)).sort((a, b) => priority(b, now) - priority(a, now));
+  const revAll = groupIntoLines(due, 300 + 900 * 0.4, 'uber').items;
+  const frAll = freshLines(null, 9, null).items;
+  const keyOf = (it) => it.color + '|' + it.rootFen + '|' + it.sans.join(' ');
+  // Bloque 1 (5 min): lo vencido. Si no alcanza: posiciones ya vistas; si no hay nada visto: líneas nuevas.
+  const b1 = []; let c1 = 0;
+  while (revAll.length && (c1 + costOf(revAll[0]) <= 300 || !b1.length)) { const it = revAll.shift(); b1.push(it); c1 += costOf(it); }
+  if (c1 < 200) {
+    for (const it of errorPositions(null, Math.floor((300 - c1) / 14))) { b1.push(it); c1 += 14; }
+    if (c1 < 150) {
+      const seen = cardsInScope(null).filter((x) => { const c = S.cards.get(x.id); return c && c.state !== 'new'; });
+      for (const x of shuffle(seen).slice(0, Math.floor((300 - c1) / 14))) { const it = posItem(x.color, x.P); if (!b1.some((y) => keyOf(y) === keyOf(it))) { b1.push(it); c1 += 14; } }
+    }
+    while (c1 < 150 && frAll.length) { const it = frAll.shift(); b1.push(it); c1 += costOf(it); }
+  }
+  const inB1 = new Set(b1.map(keyOf));
+  // Bloque 2 (15 min): decisiones con reloj, mezcladas para no repetir el mismo tipo seguido.
+  const qRev = revAll, qFresh = frAll.slice(0, revAll.length ? 3 : 5), qErr = errorPositions(null, 8).filter((x) => !inB1.has(keyOf(x)));
+  const qDev = deviations(null, 3), qMcq = mcqs(null, 3);
+  const b2 = []; let c2 = 0;
+  const queues = [qRev, qMcq, qFresh, qDev, qErr];
+  let guard = 0;
+  while (c2 < 900 && queues.some((q) => q.length) && guard++ < 200) {
+    for (const [qi, take] of [[0, 1], [2, 1], [3, 1], [0, 1], [1, 1], [4, 2]]) {
+      for (let k = 0; k < take && queues[qi].length && c2 < 900; k++) { const it = queues[qi].shift(); b2.push(it); c2 += costOf(it); }
+    }
+  }
+  // Si faltan decisiones (usuario nuevo: sin vencidas ni errores), completar con ejercicios de tus partidas y, si aún falta, líneas nuevas.
+  for (const it of pickExercises(4)) { if (c2 >= 780) break; b2.push(it); c2 += costOf(it); }
+  for (const it of frAll) { if (c2 >= 780) break; if (b2.includes(it)) continue; b2.push(it); c2 += costOf(it); }
+  // Bloque 3 (10 min): partida modelo de lo que se entrenó hoy (frenada en los momentos críticos).
+  const chs = new Set([...b1, ...b2].map((x) => x.chapterId).filter(Boolean));
+  const g = relatedGame(chs);
+  const b3 = g ? [{ t: 'model', gameId: g.id }] : pickExercises(2);
+  const items = [...b1.map((x) => ({ ...x, block: 1 })), ...b2.map((x) => ({ ...x, block: 2 })), ...b3.map((x) => ({ ...x, block: 3 }))];
+  return { title: 'Modo Uber · 30 min', mode: 'uber', minutes: 30, blocks: true, items, plan: { b1: c1, b2: c2, game: g ? g.id : null } };
+}
+// La partida modelo que más comparte posiciones con los capítulos de la sesión (y que hace más que no ves).
+export function relatedGame(chs) {
+  const done = S.kv.gameDone || {}; const now = Date.now();
+  let best = null, bestScore = -1;
+  for (const g of S.games) {
+    const stops = (S.crit[g.srcId] || []).length;
+    const c = new Chess(g.rootFen); let ov = 0;
+    for (let i = 0; i < Math.min(30, g.sans.length); i++) {
+      try { c.move(g.sans[i]); } catch (e) { break; }
+      const P = node(g.side, posKey(c.fen()));
+      if (P) { ov += 0.2; if (chs && [...P.chapters].some((x) => chs.has(x))) ov += 1; }
+    }
+    const age = done[g.id] ? Math.min(30, (now - done[g.id]) / DAY) : 30;
+    const score = ov + (stops ? 4 : 0) + age * 0.15 - (/^Secundaria/.test(g.repName) ? 5 : 0);
+    if (score > bestScore) { bestScore = score; best = g; }
+  }
+  return best;
+}
 function pickExercises(n, set) {
   const pool = S.exercises.filter((e) => !set || e.set === set);
   const done = S.kv.exDone || {};
@@ -213,7 +279,7 @@ function pickExercises(n, set) {
 }
 
 export async function startSession(s) {
-  const ses = { id: Date.now(), idx: 0, res: { ok: 0, bad: 0, alt: 0, slow: 0, times: [], errors: [], items: 0 }, started: Date.now(), ...s };
+  const ses = { id: Date.now(), idx: 0, res: { ok: 0, bad: 0, alt: 0, slow: 0, times: [], errors: [], items: 0, tipos: {} }, started: Date.now(), ...s };
   await kvSet('session', ses);
   go('sesion');
 }
@@ -356,25 +422,30 @@ export function renderSession(v) {
   const ctx = (sans, rootFen) => { $('#ses-ctx', v).textContent = (sans.length > 12 ? '… ' : '') + lineText(sans, rootFen.split(' ')[1], Math.max(0, sans.length - 12)); };
   const check = () => { if (!alive) throw new Error('fin'); };
   let thinkTimer = null;
-  const think = (on) => {
+  const think = (on, tgt = target()) => {
     const el = $('#think', v); clearInterval(thinkTimer);
     if (!on) { el.style.width = '0'; el.className = ''; return; }
-    const t0 = Date.now();
-    thinkTimer = setInterval(() => { const p = (Date.now() - t0) / target(); el.style.width = Math.min(100, p * 100) + '%'; el.className = p > 1 ? 'over' : ''; }, 100);
+    const t0 = vnow();
+    thinkTimer = setInterval(() => { const p = (vnow() - t0) / tgt; el.style.width = Math.min(100, p * 100) + '%'; el.className = p > 1 ? 'over' : ''; }, 100);
   };
   // reloj de la sesión (Uber)
-  const t0 = Date.now() - (ses.elapsed || 0);
+  const t0 = vnow() - (ses.elapsed || 0);
   const clock = setInterval(() => {
     if (!ses.minutes) { $('#ses-clock', v).textContent = ''; return; }
-    const left = ses.minutes * 60000 - (Date.now() - t0);
+    const left = ses.minutes * 60000 - (vnow() - t0);
     $('#ses-clock', v).textContent = (left < 0 ? '+' : '') + `${Math.floor(Math.abs(left) / 60000)}:${String(Math.floor(Math.abs(left) / 1000) % 60).padStart(2, '0')}`;
     $('#ses-clock', v).classList.toggle('over', left < 0);
   }, 500);
   const progress = () => {
-    $('#ses-count', v).textContent = `${Math.min(ses.idx + 1, ses.items.length)}/${ses.items.length}`;
+    const it = ses.items[Math.min(ses.idx, ses.items.length - 1)];
+    if (ses.blocks && it && it.block) {
+      const inB = ses.items.filter((x) => x.block === it.block); const pos = ses.items.slice(0, ses.idx + 1).filter((x) => x.block === it.block).length;
+      $('#ses-count', v).textContent = `${it.block}. ${BLOCKS[it.block]} · ${Math.min(pos, inB.length)}/${inB.length}`;
+    } else $('#ses-count', v).textContent = `${Math.min(ses.idx + 1, ses.items.length)}/${ses.items.length}`;
     $('#ses-bar', v).style.width = (ses.idx / ses.items.length * 100) + '%';
   };
-  const persistSes = () => kvSet('session', { ...ses, elapsed: Date.now() - t0 });
+  const persistSes = () => kvSet('session', { ...ses, elapsed: vnow() - t0 });
+  const offHide = onHide(() => { if (alive) persistSes(); });
 
   function setPos(sans, rootFen, animateLast = true) {
     chess.load(rootFen); let last = null, before = rootFen;
@@ -394,11 +465,12 @@ export function renderSession(v) {
     const fenBefore = chess.fen();
     board.movable = color; hintLevel = 0; current = { correct, fenBefore };
     let hadAlt = false, wrong = false;
-    const tStart = Date.now(); think(true);
+    const tgt = target() + (opts.extraMs || 0);
+    const tStart = vnow(); think(true, tgt);
     let ms = 0;
     while (true) {
       const m = await waitMove(); check();
-      ms = Date.now() - tStart;
+      ms = vnow() - tStart;
       if (expected.includes(m.san)) {
         board.flash(m.to, 'ok'); haptic();
         if (lineMove && m.san !== lineMove && !opts.free) {
@@ -430,14 +502,16 @@ export function renderSession(v) {
     }
     think(false); board.movable = 'none';
     if (hintLevel >= 2) wrong = true;
-    const grade = gradeFrom(!wrong, ms, target() + (opts.extraMs || 0), hadAlt || hintLevel === 1);
+    const grade = gradeFrom(!wrong, ms, tgt, hadAlt || hintLevel === 1);
     const ok = !wrong;
     ses.res.items++;
     if (ok) ses.res.ok++; else ses.res.bad++;
     if (hadAlt) ses.res.alt++;
-    if (ok && ms > target()) ses.res.slow++;
+    if (ok && ms > tgt) ses.res.slow++;
+    const tipo = !ok ? (opts.tipoErr || 'memoria') : ms > tgt ? 'tiempo' : null;
+    countTipo(tipo);
     ses.res.times.push(ms);
-    if (!ok) ses.res.errors.push({ color, sans: [...sansSoFar], san: correct });
+    if (!ok) ses.res.errors.push({ color, rootFen, sans: [...sansSoFar], san: correct });
     if (!opts.noCard && P && P.mine) {
       const id = cardId(color, key);
       const card = S.cards.get(id) || { id, state: 'new' };
@@ -451,8 +525,8 @@ export function renderSession(v) {
         await saveCard(card);
       }
     }
-    await logAnswer({ card: P ? cardId(color, key) : null, color, chapterId: P ? [...P.chapters][0] : null, mode: ses.mode, ok, ms, grade, alt: hadAlt });
-    if (ok) setFb(ms > target() ? `<span class="fb-title slow">Correcta, pero lenta · ${fmtSec(ms)}</span>` : `<span class="fb-title ok">Correcta · ${fmtSec(ms)}</span>`, '');
+    await logAnswer({ card: P ? cardId(color, key) : null, color, chapterId: P ? [...P.chapters][0] : null, mode: ses.mode, ok, ms, grade, alt: hadAlt, tipo, tgt, kind: opts.kind || 'rep' });
+    if (ok) setFb(ms > tgt ? `<span class="fb-title slow">Correcta, pero lenta · ${fmtSec(ms)}</span>` : `<span class="fb-title ok">Correcta · ${fmtSec(ms)}</span>`, '');
     return { ok, ms, grade };
   }
 
@@ -468,12 +542,12 @@ export function renderSession(v) {
       ctx(it.sans.slice(0, i), it.rootFen);
       const mine = (rootTurn === it.color) ? i % 2 === 0 : i % 2 === 1;
       if (!mine || i > askTo) {
-        prompt(mine ? 'Final de la línea' : 'Juega el rival', ch ? esc(figText(ch.title)) : '');
+        prompt(mine ? 'Final de la línea' : 'Juega el rival', ch ? esc(ch.repName) : '');
         await sleep(i > askTo ? 300 : 520); check();
         applyMove(it.sans[i]);
         continue;
       }
-      prompt(`Tu jugada <span class="mono">${moveNo(i, rootTurn)}</span>`, ch ? esc(figText(ch.title)) : '');
+      prompt(`Tu jugada <span class="mono">${moveNo(i, rootTurn)}</span>`, ch ? esc(ch.repName) : '');
       const r = await askOwn(it.color, it.sans.slice(0, i), it.rootFen, it.sans[i], { forceCard: it.t === 'learn' });
       if (!r.ok) {
         failedHere = true;
@@ -519,8 +593,9 @@ export function renderSession(v) {
     const key = posKey(chess.fen()); const last = node(it.color, key);
     const c = new Chess(it.rootFen); it.sans.slice(0, -1).forEach((s) => c.move(s));
     const prevP = node(it.color, posKey(c.fen())); const M = prevP && prevP.moves.get(it.sans[it.sans.length - 1]);
-    prompt('Fin de la línea', '');
-    await waitTap(`${M && M.comment ? `<p>${esc(figText(M.comment))}</p>` : ''}${r && r.idea.f.despues ? `<p class="idea-mini"><b>Cómo seguir:</b> ${esc(figText(r.idea.f.despues))}</p>` : ''}<button class="btn primary wide" data-a="cont">Continuar</button>`);
+    const chE = S.chapterById.get(it.chapterId);
+    prompt('Fin de la línea', chE ? esc(figText(chE.title)) : '');
+    await waitTap(`${M && M.comment ? `<p>${esc(figText(M.comment))}</p>` : ''}${r && !r.stale && r.idea.f.despues ? `<p class="idea-mini"><b>Cómo seguir:</b> ${esc(figText(r.idea.f.despues))}</p>` : ''}<button class="btn primary wide" data-a="cont">Continuar</button>`);
   }
   function waitContinue() { return waitTap($('#fb', v).innerHTML + '<button class="btn primary wide" data-a="cont">Continuar</button>'); }
   function requeue(item) { const at = Math.min(ses.items.length, ses.idx + 4); ses.items.splice(at, 0, { ...item, requeued: true }); }
@@ -534,8 +609,9 @@ export function renderSession(v) {
     const key = posKey(chess.fen()); const P = node(it.color, key);
     if (!P || !P.mine) { return; }
     const lineMove = sortedMoves(it.color, key)[0].san;
-    prompt(`${it.requeued ? 'Otra vez: ' : ''}Tu jugada <span class="mono">${moveNo(it.sans.length, rootTurn)}</span>`, ch ? esc(figText(ch.title)) : '');
-    const r = await askOwn(it.color, it.sans, it.rootFen, null, { expected: [...P.moves.keys()], extraMs: 3000 });
+    prompt(`${it.requeued ? 'Otra vez: ' : ''}Tu jugada <span class="mono">${moveNo(it.sans.length, rootTurn)}</span>`, ch ? esc(ch.repName) : '');
+    const r = await askOwn(it.color, it.sans, it.rootFen, null, { expected: [...P.moves.keys()], extraMs: EXTRA.pos, kind: 'pos' });
+    if (ch) setFb(($('#fb', v).innerHTML || '') + `<p class="muted small">${esc(figText(ch.title))}</p>`, $('#fb', v).className.replace('ses-feedback', '').trim());
     if (!r.ok) await waitContinue(); else await sleep(700);
   }
   async function runDev(it) {
@@ -546,7 +622,7 @@ export function renderSession(v) {
     const key = posKey(chess.fen());
     const ok = d.trans ? (engineOf(it.color, key)?.ok || []) : (d.ok || []);
     const expected = [...new Set([...(d.ans || []), ...(d.trans ? [] : ok)])];
-    const r = await askOwn(it.color, it.sans, it.rootFen, null, { expected, ok: d.trans ? ok : [], noCard: !d.trans, extraMs: 7000 });
+    const r = await askOwn(it.color, it.sans, it.rootFen, null, { expected, ok: d.trans ? ok : [], noCard: !d.trans, extraMs: EXTRA.dev, tipoErr: 'comprension', kind: 'dev' });
     let h = r.ok ? `<div class="fb-title ok">Bien · ${fmtSec(r.ms)}</div>` : '';
     if (d.trans) h += `<p>Transpone a tu repertorio: ${d.ans.map((s) => esc(fig(s))).join(', ')}.</p>`;
     else h += `<p>Stockfish 18: ${d.ev.map(([s, cp]) => `<b>${esc(fig(s))}</b> ${cpText(it.color === 'w' ? cp : -cp)}`).join(' · ')}</p><p class="muted">Todas las que pierden menos de 4 puntos de probabilidad de ganar cuentan como buenas.</p>`;
@@ -554,18 +630,19 @@ export function renderSession(v) {
   }
   async function runMcq(it) {
     board.flip(it.color); setPos(it.sans, it.rootFen, false); ctx(it.sans, it.rootFen);
-    prompt(esc(it.q), esc(figText(it.title)));
-    const t0q = Date.now();
+    prompt(esc(it.q), esc(it.tag || 'Comprensión'));
+    const t0q = vnow();
     setFb(`<div class="opts">${it.opts.map((o, i) => `<button class="opt" data-o="${i}">${esc(figText(o.txt))}</button>`).join('')}</div>`);
     const i = await new Promise((res) => { pendingTap = (x) => res(x); }); check();
-    const o = it.opts[i]; const ms = Date.now() - t0q;
+    const o = it.opts[i]; const ms = vnow() - t0q;
     $$('.opt', v).forEach((b, j) => { b.disabled = true; b.classList.add(it.opts[j].ok ? 'right' : j === +i ? 'wrong' : 'dim'); });
     const parsed = it.arrows.map((a) => ({ c: ({ G: 'g', R: 'r', Y: 'y', B: 'b' })[a[0]] || 'g', from: a.slice(1, 3), to: a.slice(3, 5) }));
     board.drawArrows(parsed, []);
     ses.res.items++; if (o.ok) ses.res.ok++; else ses.res.bad++;
-    await logAnswer({ card: null, color: it.color, mode: 'E', ok: o.ok, ms, idea: it.ideaId, field: it.field });
+    const tipo = !o.ok ? 'comprension' : ms > MCQ_MS ? 'tiempo' : null; countTipo(tipo);
+    await logAnswer({ card: null, color: it.color, mode: 'E', ok: o.ok, ms, idea: it.ideaId, field: it.field, tipo, tgt: MCQ_MS, kind: 'mcq' });
     const fb = $('#fb', v);
-    fb.insertAdjacentHTML('beforeend', `<div class="fb-title ${o.ok ? 'ok' : 'bad'}">${o.ok ? 'Correcto' : 'No: esa respuesta es de otra estructura'}</div><button class="btn primary wide" data-a="cont">Continuar</button>`);
+    fb.insertAdjacentHTML('beforeend', `<div class="fb-title ${o.ok ? 'ok' : 'bad'}">${o.ok ? 'Correcto' : 'No: esa respuesta es de otra estructura'}</div><p class="muted small">${esc(figText(it.title))}</p><button class="btn primary wide" data-a="cont">Continuar</button>`);
     await new Promise((res) => { pendingTap = res; }); check();
   }
   async function runEx(it) {
@@ -573,20 +650,21 @@ export function renderSession(v) {
     board.flip(turn); board.set(ex.fen, { animate: false });
     $('#ses-ctx', v).textContent = ex.set;
     prompt(esc(ex.q), `Tiempo objetivo: ${Math.round(ex.target / 60) || 1} min`);
-    const t0e = Date.now();
+    const t0e = vnow();
     const el = $('#think', v); clearInterval(thinkTimer);
-    thinkTimer = setInterval(() => { const p = (Date.now() - t0e) / (ex.target * 1000); el.style.width = Math.min(100, p * 100) + '%'; el.className = p > 1 ? 'over' : ''; }, 250);
+    thinkTimer = setInterval(() => { const p = (vnow() - t0e) / (ex.target * 1000); el.style.width = Math.min(100, p * 100) + '%'; el.className = p > 1 ? 'over' : ''; }, 250);
     board.movable = 'both'; board.onMove = (m) => { const c = new Chess(board.fen); c.move(m.san); board.set(c.fen(), { lastMove: [m.from, m.to] }); };
     await waitTap(`<p class="muted">Pensá como en una partida: podés mover piezas en el tablero. Cuando tengas tu decisión, mirá la solución.</p><button class="btn primary wide" data-a="cont">Ver solución</button>`); check();
     clearInterval(thinkTimer);
     board.onMove = (m) => { if (pendingMove) { const r = pendingMove; pendingMove = null; r(m); } };
     board.movable = 'none'; board.set(ex.fen, { animate: true });
-    const ms = Date.now() - t0e;
+    const ms = vnow() - t0e;
     setFb(`<div class="sol">${safeHtml(figText(ex.sol))}</div><p class="muted">Tardaste ${fmtSec(ms)} (objetivo ${Math.round(ex.target / 60) || 1} min).</p><div class="self"><button data-s="2">La tenía</button><button data-s="1">A medias</button><button data-s="0">No la vi</button></div>`);
     const sc = await new Promise((res) => { pendingTap = res; }); check();
     ses.res.items++; if (+sc === 2) ses.res.ok++; else ses.res.bad++;
     const done = { ...(S.kv.exDone || {}) }; done[ex.id] = Date.now(); await kvSet('exDone', done);
-    await logAnswer({ card: null, mode: 'X', ok: +sc === 2, ms, ex: ex.id, self: +sc });
+    const tipo = +sc < 2 ? 'calculo' : ms > ex.target * 1000 ? 'tiempo' : null; countTipo(tipo);
+    await logAnswer({ card: null, mode: 'X', ok: +sc === 2, ms, ex: ex.id, self: +sc, tipo, tgt: ex.target * 1000, kind: 'ex' });
   }
   async function runSim(it) {
     board.flip(it.color);
@@ -613,6 +691,55 @@ export function renderSession(v) {
     }
     await endOfLine({ ...it, sans: [...sans] });
   }
+  function countTipo(tipo) { if (!tipo) return; ses.res.tipos ||= {}; ses.res.tipos[tipo] = (ses.res.tipos[tipo] || 0) + 1; }
+  // Partida modelo frenada en los momentos críticos (Stockfish): decidís como en el torneo, con 1 min de objetivo.
+  async function runModel(it) {
+    const g = S.games.find((x) => x.id === it.gameId);
+    if (!g) return;
+    const stops = (S.crit[g.srcId] || []).filter((s) => s.ply < g.sans.length && g.sans[s.ply] === s.san);
+    if (!stops.length) return runGuess({ ...it, max: 12 });
+    board.flip(g.side);
+    const rootTurn = g.rootFen.split(' ')[1];
+    let i = Math.max(0, Math.min(g.guessFrom || 16, stops[0].ply - 8));
+    setPos(g.sans.slice(0, i), g.rootFen, false); ctx(g.sans.slice(0, i), g.rootFen);
+    const tituloG = g.repName.replace(/^Modelo · /, '');
+    prompt('Partida modelo', esc(tituloG));
+    await waitTap(`<p><b>${esc(g.title)}</b>${g.info ? ' · ' + esc(figText(g.info)) : ''}</p><p class="muted">Jugás con ${g.side === 'w' ? 'blancas' : 'negras'}. La partida avanza sola y se frena en ${stops.length} momentos críticos: decidí como en un torneo (objetivo 1 min por decisión). Vale cualquier jugada buena según Stockfish, no solo la de la partida.</p><button class="btn primary wide" data-a="cont">Empezar</button>`); check();
+    let good = 0, same = 0;
+    for (let k = 0; k < stops.length; k++) {
+      const s = stops[k];
+      setFb('');
+      while (i < s.ply) {
+        check(); ctx(g.sans.slice(0, i), g.rootFen);
+        prompt('La partida sigue', esc(tituloG));
+        await sleep(s.ply - i > 6 ? 260 : 700); check();
+        applyMove(g.sans[i]); i++;
+      }
+      check(); ctx(g.sans.slice(0, i), g.rootFen);
+      prompt(`Momento crítico ${k + 1}/${stops.length} · <span class="mono">${moveNo(i, rootTurn)}</span>`, 'Pensá candidatas antes de mover');
+      const fenBefore = chess.fen();
+      board.movable = g.side; current = { correct: s.san, fenBefore }; hintLevel = 0;
+      think(true, CRIT_MS); const tq = vnow();
+      const m = await waitMove(); check(); think(false); board.movable = 'none';
+      const ms = vnow() - tq;
+      const isSame = m.san === s.san; const ok = (isSame || s.ok.includes(m.san)) && hintLevel < 2;
+      if (ok) good++; if (isSame) same++;
+      board.flash(m.to, ok ? 'ok' : 'bad');
+      board.set(fenBefore, { animate: false });
+      await sleep(200); applyMove(s.san); i++;
+      const evs = s.ev.map(([san, cp]) => `<b>${esc(fig(san))}</b> ${cpText(g.side === 'w' ? cp : -cp)}`).join(' · ');
+      const tipo = !ok ? 'calculo' : ms > CRIT_MS ? 'tiempo' : null; countTipo(tipo);
+      ses.res.items++; if (ok) ses.res.ok++; else ses.res.bad++; ses.res.times.push(ms); if (ok && ms > CRIT_MS) ses.res.slow++;
+      await logAnswer({ card: null, color: g.side, mode: 'M', ok, ms, game: g.id, ply: s.ply, tipo, tgt: CRIT_MS, kind: 'crit' });
+      const head = isSame ? `<div class="fb-title ok">Igual que en la partida · ${fmtSec(ms)}</div>`
+        : ok ? `<div class="fb-title ok">Buena: ${esc(fig(m.san))} también sirve · ${fmtSec(ms)}</div><p>En la partida se jugó <b>${esc(fig(s.san))}</b>.</p>`
+        : `<div class="fb-title bad">En la partida: <b>${esc(fig(s.san))}</b> (vos: ${esc(fig(m.san))})</div>`;
+      await waitTap(`${head}${g.comments[s.ply] ? `<p>${esc(figText(g.comments[s.ply]))}</p>` : ''}<p class="muted">Stockfish 18: ${evs}${ms > CRIT_MS ? ` · tardaste ${fmtSec(ms)}` : ''}</p><button class="btn primary wide" data-a="cont">Seguir</button>`); check();
+    }
+    const done = { ...(S.kv.gameDone || {}) }; done[g.id] = Date.now(); await kvSet('gameDone', done);
+    prompt('Fin de la partida modelo', esc(tituloG));
+    await waitTap(`<div class="fb-title">${good} de ${stops.length} decisiones buenas${same ? ` (${same} igual que en la partida)` : ''}.</div><button class="btn primary wide" data-a="cont">Continuar</button>`);
+  }
   async function runGuess(it) {
     const g = S.games.find((x) => x.id === it.gameId);
     if (!g) return;
@@ -628,17 +755,17 @@ export function renderSession(v) {
       if (side !== g.side) { prompt('Juega el rival', esc(g.title)); await sleep(650); check(); applyMove(g.sans[i]); if (g.comments[i]) setFb(`<p>${esc(figText(g.comments[i]))}</p>`, 'info'); continue; }
       prompt(`¿Qué jugó? <span class="mono">${moveNo(i, rootTurn)}</span>`, `${esc(g.title)} · ${hits}/${tries}`);
       if (g.pres && g.pres[i]) setFb(`<p class="fb-title warn">${esc(g.pres[i])}</p>`);
-      board.movable = g.side; think(true); const tq = Date.now();
+      board.movable = g.side; think(true); const tq = vnow();
       const m = await waitMove(); check(); think(false); board.movable = 'none';
       tries++;
       const fenBefore = chess.fen();
-      if (m.san === g.sans[i]) { hits++; board.flash(m.to, 'ok'); chess.move(m.san); board.set(chess.fen(), { lastMove: [m.from, m.to], animate: false }); setFb(`<span class="fb-title ok">Igual que en la partida · ${fmtSec(Date.now() - tq)}</span>${g.comments[i] ? `<p>${esc(figText(g.comments[i]))}</p>` : ''}`); await sleep(g.comments[i] ? 1600 : 500); }
+      if (m.san === g.sans[i]) { hits++; board.flash(m.to, 'ok'); chess.move(m.san); board.set(chess.fen(), { lastMove: [m.from, m.to], animate: false }); setFb(`<span class="fb-title ok">Igual que en la partida · ${fmtSec(vnow() - tq)}</span>${g.comments[i] ? `<p>${esc(figText(g.comments[i]))}</p>` : ''}`); await sleep(g.comments[i] ? 1600 : 500); }
       else {
         board.set(fenBefore, { animate: true });
         await sleep(250); applyMove(g.sans[i]);
         await waitTap(`<div class="fb-title warn">En la partida: <b>${esc(fig(g.sans[i]))}</b> (vos: ${esc(fig(m.san))})</div>${g.comments[i] ? `<p>${esc(figText(g.comments[i]))}</p>` : ''}<button class="btn primary wide" data-a="cont">Seguir</button>`); check();
       }
-      if (tries >= 25) break;
+      if (tries >= (it.max || 25)) break;
     }
     ses.res.items += tries; ses.res.ok += hits; ses.res.bad += tries - hits;
     await logAnswer({ card: null, mode: 'M', ok: hits / Math.max(1, tries) >= 0.5, ms: 0, game: g.id, hits, tries });
@@ -651,7 +778,7 @@ export function renderSession(v) {
       while (alive && ses.idx < ses.items.length) {
         progress(); setFb(''); prompt('', ''); board.drawArrows([], []);
         const it = ses.items[ses.idx];
-        $('#acts', v).style.display = ['line', 'learn', 'pos', 'sim', 'dev'].includes(it.t) ? '' : 'none';
+        $('#acts', v).style.display = ['line', 'learn', 'pos', 'sim', 'dev', 'model'].includes(it.t) ? '' : 'none';
         try {
           if (it.t === 'line') await runLine(it);
           else if (it.t === 'learn') await runLearn(it);
@@ -661,6 +788,7 @@ export function renderSession(v) {
           else if (it.t === 'ex') await runEx(it);
           else if (it.t === 'sim') await runSim(it);
           else if (it.t === 'guess') await runGuess(it);
+          else if (it.t === 'model') await runModel(it);
         } catch (e) {
           if (e.message === 'skip') { /* saltear */ }
           else if (e.message === 'fin') return;
@@ -686,14 +814,15 @@ export function renderSession(v) {
         <div><b>${fmtSec(med)}</b><span>tiempo mediano</span></div>
         <div><b>${r.slow}</b><span>correctas lentas</span></div>
       </div>
-      <p class="muted">${r.ok} bien, ${r.bad} mal${r.alt ? `, ${r.alt} veces jugaste algo válido fuera de tu repertorio` : ''}. Objetivo por jugada: ${settings.target} s.</p>
-      ${errs.length ? `<div class="group-head"><h3>Para revisar</h3></div><div class="list">${errs.map((e2, i) => `<button class="row slim" data-err="${i}"><div class="row-main"><div class="row-sub mono">${esc(lineText(e2.sans, 'w', Math.max(0, e2.sans.length - 8)))} → <b>${esc(fig(e2.san))}</b></div></div><svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>`).join('')}</div>` : ''}
+      <p class="muted">${r.ok} bien, ${r.bad} mal${r.alt ? `, ${r.alt} veces jugaste algo válido fuera de tu repertorio` : ''}. Objetivo: ${settings.target} s por jugada de repertorio, más para posiciones nuevas y 1 min en los momentos críticos.</p>
+      ${r.tipos && Object.keys(r.tipos).length ? `<div class="tipos">${Object.entries(TIPOS).filter(([k]) => r.tipos[k]).map(([k, l]) => `<span class="chip"><b>${r.tipos[k]}</b> ${l}</span>`).join('')}</div><p class="muted small">Memoria: no recordaste la jugada. Comprensión: plan o respuesta a una desviación. Cálculo: decisión en una posición nueva. Tiempo: bien, pero más lento que el objetivo.</p>` : ''}
+      ${errs.length ? `<div class="group-head"><h3>Para revisar</h3></div><div class="list">${errs.map((e2, i) => `<button class="row slim" data-err="${i}"><div class="row-main"><div class="row-sub mono">${esc(lineText(e2.sans, (e2.rootFen || START_FEN).split(' ')[1], Math.max(0, e2.sans.length - 8)))} → <b>${esc(fig(e2.san))}</b></div></div><svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>`).join('')}</div>` : ''}
       <div class="sum-actions">${errs.length ? `<button class="btn ghost wide" data-a="again">Repetir los errores</button>` : ''}<button class="btn primary wide" data-a="home">Listo</button></div>
     </div>`;
     v.onclick = (e) => {
       const t = e.target.closest('[data-a],[data-err]'); if (!t) return;
-      if (t.dataset.err) { const e2 = errs[+t.dataset.err]; kvSet('explorer', { color: e2.color, rootFen: START_FEN, sans: e2.sans, chapterId: null }).then(() => go('explorar')); }
-      else if (t.dataset.a === 'again') startSession({ title: 'Repetir errores', mode: 'G', items: errs.map((e2) => ({ t: 'pos', color: e2.color, rootFen: START_FEN, sans: e2.sans })) });
+      if (t.dataset.err) { const e2 = errs[+t.dataset.err]; kvSet('explorer', { color: e2.color, rootFen: e2.rootFen || START_FEN, sans: e2.sans, chapterId: null }).then(() => go('explorar')); }
+      else if (t.dataset.a === 'again') startSession({ title: 'Repetir errores', mode: 'G', items: errs.map((e2) => ({ t: 'pos', color: e2.color, rootFen: e2.rootFen || START_FEN, sans: e2.sans })) });
       else go('inicio');
     };
   }
@@ -722,7 +851,7 @@ export function renderSession(v) {
   window.__ses = { board, get current() { return current; }, get waiting() { return !!pendingMove; }, get tapping() { return !!pendingTap; } };
   progress();
   loop();
-  return () => { alive = false; clearInterval(clock); clearInterval(thinkTimer); if (pendingMove) { const r = pendingMove; pendingMove = null; r({ san: '__dead__' }); } if (pendingTap) { const r = pendingTap; pendingTap = null; r(); } };
+  return () => { alive = false; offHide(); clearInterval(clock); clearInterval(thinkTimer); if (pendingMove) { const r = pendingMove; pendingMove = null; r({ san: '__dead__' }); } if (pendingTap) { const r = pendingTap; pendingTap = null; r(); } };
 }
 
 function moveNo(ply, rootTurn) {
