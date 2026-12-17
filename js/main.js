@@ -9,7 +9,7 @@ import { renderLibrary, renderSettings } from './views_lib.js';
 import { renderProgress, recommendation } from './views_stats.js';
 import { Chess } from './xchess.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.1.1';
 const ICONS = {
   inicio: '<path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/>',
   repertorio: '<path d="M6 4h9l3 3v13H6z"/><path d="M9 10h6M9 13.5h6M9 17h4"/>',

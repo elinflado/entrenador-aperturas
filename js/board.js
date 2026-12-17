@@ -42,7 +42,7 @@ export class Board {
     let h = '';
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
       const sq = this.sqAt(x, y); const f = FILES.indexOf(sq[0]), r = +sq[1];
-      const light = (f + r) % 2 === 1;
+      const light = (f + r) % 2 === 0;   // f desde 0 y r desde 1: a1 (0+1) oscura, h1 (7+1) clara
       let coord = '';
       if (settings.coords) {
         if (y === 7) coord += `<i class="cf">${sq[0]}</i>`;
@@ -265,7 +265,7 @@ export function miniBoard(fen, orientation = 'w', lastMove = null) {
     const f = orientation === 'w' ? x : 7 - x, r = orientation === 'w' ? 8 - y : y + 1;
     const sq = FILES[f] + r; const p = b.get(sq);
     const lm = lastMove && lastMove.includes(sq) ? ' lm' : '';
-    h += `<div class="msq ${(f + r) % 2 ? 'l' : 'd'}${lm}">${p ? `<img src="assets/pieces/${p}.svg" alt="">` : ''}</div>`;
+    h += `<div class="msq ${(f + r) % 2 ? 'd' : 'l'}${lm}">${p ? `<img src="assets/pieces/${p}.svg" alt="">` : ''}</div>`;
   }
   return `<div class="mini theme-${settings.theme}">${h}</div>`;
 }

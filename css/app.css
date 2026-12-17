@@ -134,7 +134,7 @@ h3 { font-size: 14px; font-weight: 600; letter-spacing: .01em; color: var(--mute
 .board .dot { position: absolute; width: 12.5%; height: 12.5%; display: grid; place-items: center; z-index: 3; pointer-events: none; }
 .board .dot::before { content: ""; width: 28%; height: 28%; border-radius: 50%; background: rgba(20,30,20,.28); }
 .board .dot.cap::before { width: 92%; height: 92%; background: transparent; border: 5px solid rgba(20,30,20,.25); box-sizing: border-box; }
-.board .arw { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+.board .arw { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; stroke: none; } /* las flechas no heredan el trazo de los íconos (svg general) */
 .board .promo { display: none; z-index: 20; background: rgba(0,0,0,.45); }
 .board .promo.on { display: block; }
 .board .pp { position: absolute; width: 12.5%; height: 12.5%; background-size: 100%; background-color: var(--surface3); border-radius: 50%; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
@@ -347,10 +347,10 @@ label.check { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5
 .theme-sw { display: grid; grid-template-columns: 1fr 1fr; border-radius: 10px; overflow: hidden; height: 54px; position: relative; border: 2px solid transparent; }
 .theme-sw.on { border-color: var(--accent); }
 .theme-sw span { position: absolute; bottom: 3px; left: 0; right: 0; text-align: center; font-size: 11px; font-weight: 600; color: rgba(0,0,0,.65); }
-.theme-grafito i:first-child { background: #dee3e6; } .theme-grafito i:last-child { background: #8ca2ad; }
-.theme-arena i:first-child { background: #f0d9b5; } .theme-arena i:last-child { background: #b58863; }
-.theme-verde i:first-child { background: #ebecd0; } .theme-verde i:last-child { background: #779556; }
-.theme-nogal i:first-child { background: #dcc6a3; } .theme-nogal i:last-child { background: #8b6a4f; }
+.theme-sw.theme-grafito i:first-child { background: #dee3e6; } .theme-sw.theme-grafito i:last-child { background: #8ca2ad; }
+.theme-sw.theme-arena i:first-child { background: #f0d9b5; } .theme-sw.theme-arena i:last-child { background: #b58863; }
+.theme-sw.theme-verde i:first-child { background: #ebecd0; } .theme-sw.theme-verde i:last-child { background: #779556; }
+.theme-sw.theme-nogal i:first-child { background: #dcc6a3; } .theme-sw.theme-nogal i:last-child { background: #8b6a4f; }
 
 /* varios */
 #toast { position: fixed; left: 50%; bottom: calc(var(--tab-h) + var(--sb) + 18px); transform: translate(-50%, 20px); background: rgba(40,43,48,.96); color: var(--text); padding: 11px 16px; border-radius: 12px; font-size: 14px; font-weight: 500; opacity: 0; pointer-events: none; transition: all .25s; z-index: 80; max-width: 88vw; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
